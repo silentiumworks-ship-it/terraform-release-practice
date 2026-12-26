@@ -1,0 +1,57 @@
+# 3. ステージング用 PR のマージで動く: apply → 人の検証 → 本番用 PR を作る
+name: 3-ステージング
+on:
+  push:
+    branches: [main]
+    paths: ["environments/staging/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      versions: ${{ steps.diff.outputs.versions }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        name: このマージで変わったバージョンを調べる
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: bash scripts/changed-versions.sh staging "$BEFORE"
+
+  deploy:
+    permissions:
+      contents: write # 練習版だけ: state をブランチに保存するため
+      id-token: write
+    # plan から apply の完了まで、同じ環境では1本だけ。後の実行は順番待ちにする
+    concurrency:
+      group: terraform-staging
+      queue: max
+    uses: ./.github/workflows/terraform-deploy.yml
+    with:
+      environment: staging
+
+  promote:
+    needs: [detect, deploy]
+    if: needs.detect.outputs.versions != '{}'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging-verified # 検証した人が承認すると先へ進む
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - name: 本番用の PR を作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ needs.detect.outputs.versions }}
+        run: bash scripts/open-release-pr.sh production "$VERSIONS"

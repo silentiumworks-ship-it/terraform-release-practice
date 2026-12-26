@@ -1,0 +1,93 @@
+# 共通部品: ステージングと本番が同じ手順を使う（単独では動かない）
+name: 共通-Terraformの実行
+on:
+  workflow_call:
+    inputs:
+      environment:
+        required: true
+        type: string # staging か production
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}-plan
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      sha256: ${{ steps.plan.outputs.sha256 }}
+      artifact: tfplan-${{ inputs.environment }}-${{ github.run_attempt }}
+    env:
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: 古い実行のやり直しで設定が巻き戻るのを防ぐ
+        if: github.run_attempt > 1
+        run: |
+          if ! git diff --quiet HEAD origin/main -- "environments/$TARGET"; then
+            echo "::error::main に新しい変更があります。新しい方の実行を使ってください。"
+            exit 1
+          fi
+      - name: 身分証（OIDC）の中身を見る
+        run: bash scripts/show-identity.sh
+      - id: tf
+        run: echo "version=$(cat .terraform-version)" >> "$GITHUB_OUTPUT"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.tf.outputs.version }}
+          terraform_wrapper: false
+      - run: bash scripts/state.sh get "$TARGET"
+      - id: plan
+        name: plan を作り、差分を実行結果の画面に出す
+        run: bash scripts/tf-plan.sh "$TARGET"
+      - if: steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tfplan-${{ inputs.environment }}-${{ github.run_attempt }}
+          path: environments/${{ inputs.environment }}/tfplan
+          if-no-files-found: error
+          retention-days: 7
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.changes == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }} # 本番はここで承認待ちになる
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      TARGET: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 身分証（OIDC）の中身を見る
+        run: bash scripts/show-identity.sh
+      - id: tf
+        run: echo "version=$(cat .terraform-version)" >> "$GITHUB_OUTPUT"
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.tf.outputs.version }}
+          terraform_wrapper: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact }}
+          path: environments/${{ inputs.environment }}
+      - run: bash scripts/state.sh get "$TARGET"
+      - id: apply
+        name: 承認された plan をそのまま適用する
+        env:
+          EXPECTED_SHA256: ${{ needs.plan.outputs.sha256 }}
+        run: bash scripts/tf-apply.sh "$TARGET" "$EXPECTED_SHA256"
+      - name: state を保存する（apply が途中で失敗したときも）
+        if: ${{ !cancelled() && steps.apply.outcome != 'skipped' }}
+        run: |
+          commit=$(bash scripts/state.sh commit "$TARGET")
+          [ -z "$commit" ] || git push origin "$commit:refs/heads/state/$TARGET"

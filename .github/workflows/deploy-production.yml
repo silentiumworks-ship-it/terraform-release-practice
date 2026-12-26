@@ -1,0 +1,21 @@
+# 4. 本番用 PR のマージで動く: plan → 承認 → apply
+name: 4-本番
+on:
+  push:
+    branches: [main]
+    paths: ["environments/production/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    permissions:
+      contents: write # 練習版だけ: state をブランチに保存するため
+      id-token: write
+    concurrency:
+      group: terraform-production
+      queue: max
+    uses: ./.github/workflows/terraform-deploy.yml
+    with:
+      environment: production

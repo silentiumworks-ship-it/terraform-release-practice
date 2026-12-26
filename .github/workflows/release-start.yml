@@ -1,0 +1,34 @@
+# 1. 開始ボタン: アプリ名とバージョンを入れると、ステージング用の PR を作る
+name: 1-リリース開始
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: アプリ名
+        required: true
+        type: choice
+        options: [app-a, app-b] # versions.auto.tfvars.json のアプリ名とそろえる
+      version:
+        description: "バージョン（例: 1.4.0）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  open-pr:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: ステージング用の PR を作る
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ inputs.app }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          versions=$(jq -cn --arg a "$APP" --arg v "$VERSION" '{($a): $v}')
+          bash scripts/open-release-pr.sh staging "$versions"
